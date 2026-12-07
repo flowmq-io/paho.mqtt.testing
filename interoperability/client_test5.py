@@ -194,19 +194,30 @@ class Test(unittest.TestCase):
       will_properties.UserProperty = ("a", "2")
       will_properties.UserProperty = ("c", "3")
 
-      aclient.connect(host=host, port=port, cleanstart=True, willFlag=True,
-          willTopic=topics[2], willMessage=b"will message", keepalive=2,
-          willProperties=will_properties)
-      bclient.connect(host=host, port=port, cleanstart=False)
-      bclient.subscribe([topics[2]], [MQTTV5.SubscribeOptions(2)])
-      self.waitfor(callback2.subscribeds, 1, 3)
-      # keep alive timeout ought to be triggered so the will message is received
-      self.waitfor(callback2.messages, 1, 10)
-      bclient.disconnect()
-      self.assertEqual(len(callback2.messages), 1, callback2.messages)  # should have the will message
+      try:
+        connack = aclient.connect(host=host, port=port, cleanstart=True, willFlag=True,
+            willTopic=topics[2], willMessage=b"will message", keepalive=2,
+            willProperties=will_properties)
+        # The subscriber must outlive the publisher.  Otherwise the server may
+        # time out bclient as well before aclient's will message is received.
+        bclient.connect(host=host, port=port, cleanstart=False, keepalive=120)
+        bclient.subscribe([topics[2]], [MQTTV5.SubscribeOptions(2)])
+        self.waitfor(callback2.subscribeds, 1, 3)
+        # keep alive timeout ought to be triggered so the will message is received
+        self.waitfor(callback2.messages, 1, self.keepaliveWaitLimit(connack, 2))
+        self.assertEqual(len(callback2.messages), 1, callback2.messages)  # should have the will message
 
-      props = callback2.messages[0][5]
-      self.assertEqual(props.UserProperty, [("a", "2"), ("c", "3")])
+        props = callback2.messages[0][5]
+        self.assertEqual(props.UserProperty, [("a", "2"), ("c", "3")])
+      finally:
+        try:
+          bclient.disconnect()
+        except:
+          pass
+        try:
+          aclient.disconnect()
+        except:
+          pass
 
 
     # 0 length clientid
@@ -290,16 +301,26 @@ class Test(unittest.TestCase):
       succeeded = True
       try:
         callback2.clear()
-        aclient.connect(host=host, port=port, cleanstart=True, keepalive=5, willFlag=True,
+        connack = aclient.connect(host=host, port=port, cleanstart=True, keepalive=5, willFlag=True,
               willTopic=topics[4], willMessage=b"keepalive expiry")
-        bclient.connect(host=host, port=port, cleanstart=True, keepalive=0)
+        # The subscriber must outlive the publisher.  Otherwise the server may
+        # time out bclient as well before aclient's will message is received.
+        bclient.connect(host=host, port=port, cleanstart=True, keepalive=120)
         bclient.subscribe([topics[4]], [MQTTV5.SubscribeOptions(2)])
-        time.sleep(15)
-        bclient.disconnect()
+        self.waitfor(callback2.messages, 1, self.keepaliveWaitLimit(connack, 5))
         assert len(callback2.messages) == 1, "length should be 1: %s" % callback2.messages # should have the will message
       except:
         traceback.print_exc()
         succeeded = False
+      finally:
+        try:
+          bclient.disconnect()
+        except:
+          pass
+        try:
+          aclient.disconnect()
+        except:
+          pass
       logging.info("Keepalive test %s", "succeeded" if succeeded else "failed")
       self.assertEqual(succeeded, True)
       return succeeded
@@ -543,6 +564,14 @@ class Test(unittest.TestCase):
       self.assertTrue(callback2.messages[1][5].MessageExpiryInterval < 6,
                                    callback2.messages[1][5].MessageExpiryInterval)
       aclient.disconnect()
+
+    def keepaliveWaitLimit(self, connack, keepalive):
+      # A server may replace the CONNECT keep alive with the Server Keep Alive
+      # property in CONNACK (MQTT 5).  Account for that when waiting for the
+      # server to detect an idle connection.
+      if connack is not None and hasattr(connack.properties, "ServerKeepAlive"):
+        keepalive = max(keepalive, connack.properties.ServerKeepAlive)
+      return max(15, keepalive * 2 + 5)
 
     def waitfor(self, queue, depth, limit):
       total = 0

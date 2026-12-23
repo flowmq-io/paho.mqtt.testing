@@ -1036,7 +1036,6 @@ class Test(unittest.TestCase):
 
     def test_flow_control2(self):
       testcallback = Callbacks()
-      testcallback.publish_errors = []
       # no callback means no background thread, to control receiving
       testclient = mqtt_client.Client("myclientid".encode("utf-8"))
 
@@ -1056,16 +1055,16 @@ class Test(unittest.TestCase):
       for i in range(1, serverReceiveMaximum + 2):
         testclient.publish(topics[0], "message %d" % i, qos)
 
-      # the number of PubRec = serverReceiveMaximum + 2
-      # the number of Pubcomp = serverReceiveMaximum + 1
-      for i in range(1, serverReceiveMaximum + 2 + serverReceiveMaximum + 1):
-        testclient.getReceiver().receive(testcallback)
-
-      self.assertEqual(len(testcallback.publish_errors), 1)
-      self.assertEqual(testcallback.publish_errors[0].getName(), "Quota exceeded")
+      # exceeding Receive Maximum must disconnect with 0x93 (147)
+      while testcallback.disconnects == []:
+        receiver.receive(testcallback)
+      self.waitfor(testcallback.disconnects, 1, 1)
+      self.assertEqual(len(testcallback.disconnects), 1, len(testcallback.disconnects))
+      self.assertEqual(testcallback.disconnects[0]["reasonCode"].value, 147,
+                       testcallback.disconnects[0]["reasonCode"].value)
 
       testcallback.clear()
-      testclient.disconnect()
+      testclient.sock.close()
 
     def test_will_delay(self):
       """

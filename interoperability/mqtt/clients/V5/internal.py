@@ -83,7 +83,12 @@ class Receivers:
         if packet.reasonCode.getName() == "Success":
           self.pubrel.packetIdentifier = packet.packetIdentifier
           logger.debug("out: %s", str(self.pubrel))
-          self.socket.send(self.pubrel.pack())
+          try:
+            self.socket.send(self.pubrel.pack())
+          except (BrokenPipeError, ConnectionResetError):
+            # The broker may close the connection right after sending
+            # DISCONNECT (for example when Receive Maximum is exceeded).
+            pass
         else:
           del self.outMsgs[packet.packetIdentifier]
           if hasattr(callback, "publish_errors"):
